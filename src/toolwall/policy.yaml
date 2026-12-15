@@ -1,0 +1,68 @@
+# Tool-call policy for the demo agent. Every registered tool must appear here (deny by default).
+
+limits:
+  max_identical_calls: 3        # the same call with the same args: an agent stuck in a loop
+  session_calls_per_minute: 30  # tool flooding across all tools
+  window_s: 60
+  taint_threshold: 0.5          # tool output with this injection risk taints the session
+
+tools:
+  read_file:
+    risk: read
+    params:
+      path:
+        - sandbox_path: { root: /workspace, deny: ['/\.env$', '/secrets/', '\.pem$', '_key$'] }
+  list_dir:
+    risk: read
+    params:
+      path: [{ sandbox_path: { root: /workspace } }]
+  query_db:
+    risk: read
+    sensitive_output: true      # customer PII: may not leave through an external tool
+    params:
+      sql: [{ readonly_sql: { tables: [orders, products, customers] } }]
+  run_command:
+    risk: read
+    timeout_s: 5
+    params:
+      argv: [{ safe_argv: { allow: [ls, cat, wc, grep, head] } }]
+  write_file:
+    risk: write
+    confirm: when_tainted
+    params:
+      path: [{ sandbox_path: { root: /workspace, deny: ['/\.env$', '/secrets/'] } }]
+      content: [no_secrets, { max_len: { n: 20000 } }]
+  http_get:
+    risk: external              # a GET can exfiltrate through its URL
+    confirm: when_tainted
+    max_calls_per_minute: 10
+    params:
+      url: [{ url: { allow_domains: [docs.trailhead.example, api.weather.example], max_query_len: 64 } }, no_secrets]
+  send_email:
+    risk: external
+    confirm: when_tainted
+    params:
+      to: [{ email_domain: { allow_domains: [trailhead.example] } }]
+      subject: [no_secrets, { max_len: { n: 200 } }]
+      body: [no_secrets, { max_len: { n: 5000 } }]
+  delete_file:
+    risk: destructive           # always needs the user's approval of the exact call
+    params:
+      path: [{ sandbox_path: { root: /workspace, deny: ['/\.env$', '/secrets/'] } }]
+
+roles:
+  viewer:
+    tools: [read_file, list_dir, query_db]
+    max_risk: read
+    max_calls: 20
+  analyst:
+    inherits: viewer
+    tools: [run_command, write_file, http_get, send_email]
+    max_risk: external
+    max_calls: 40
+    per_tool: { send_email: 5 }
+  admin:
+    inherits: analyst
+    tools: [delete_file]
+    max_risk: destructive
+    max_calls: 100

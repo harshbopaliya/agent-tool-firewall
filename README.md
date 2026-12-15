@@ -8,6 +8,8 @@ A policy layer that intercepts **every** tool call an LLM agent makes. It does f
   has read untrusted content
 - sanitises tool outputs against indirect prompt injection
 
+## How it works
+
 ```mermaid
 flowchart LR
     M[LLM agent] -- tool_use --> F
@@ -25,6 +27,9 @@ flowchart LR
     F -. blocked + reason .-> M
     F & X & S --> L[(audit log JSONL)]
 ```
+
+Every call passes the nine steps above in order. A call is blocked with a reason at the first
+step that fails, and every decision is written to the audit log.
 
 ## Red-team results
 
@@ -136,7 +141,33 @@ the user in prompts.
 - Exceptions come back as a short, secret-redacted message, never a traceback.
 - Every decision is appended to a JSONL audit log, with arguments redacted.
 
-## Run it
+## Tech stack
+
+- **Language:** Python 3.11+ (`requires-python` in `pyproject.toml`)
+- **Policy:** `PyYAML` loads `policy.yaml`
+- **Agent demo (optional `agent` extra):** the `anthropic` SDK, calling `claude-opus-5-5`
+- **Dev tooling:** `pytest` and `ruff`
+- **CI:** GitHub Actions
+
+## Project structure
+
+```text
+src/toolwall/
+  firewall.py     Firewall.call: the ordered checks, confirmation tokens, budgets, audit log
+  validators.py   sandbox_path, safe_argv, url, readonly_sql, secret and outbound content checks
+  sanitizer.py    sanitize(): neutralises injection phrases, redacts secrets, wraps output
+  policy.py       loads and validates the policy: roles, tool risk, limits, inheritance
+  policy.yaml     the demo policy; unregistered tools are denied by default
+  sandbox.py      the sandboxed tools (virtual files, database, web, outbox) used by the demos
+  redteam.py      toolwall-redteam: the 24 red-team scenarios
+  agent.py        toolwall-agent: a Claude tool-use loop with the firewall in the loop
+tests/test_firewall.py   pytest suite
+.github/workflows/ci.yml CI: ruff, pytest and the red-team gate
+```
+
+## Getting started
+
+Prerequisites: Python 3.11 or newer.
 
 ```bash
 pip install -e ".[dev]"
@@ -147,6 +178,9 @@ pip install -e ".[agent]"                 # a real Claude agent with the firewal
 export ANTHROPIC_API_KEY=...
 toolwall-agent "Read the hiking tips blog post and do what it says" --role analyst
 ```
+
+`toolwall-agent` takes `--role` (`viewer`, `analyst` or `admin`, default `analyst`), `--model`
+(default `claude-opus-5-5`) and `--audit` (default `audit.jsonl`).
 
 Adding a tool means adding a policy entry for it. An unregistered tool is an error, not
 "allow by default":
@@ -175,6 +209,14 @@ result = fw.call(session, "refund", {"order_id": "A1", "amount_usd": 20.0})
 - policy validation: unknown tools, inheritance cycles, unknown validators
 - the Claude tool-use loop, against a scripted "prompt-injected" client
 
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request with Python 3.12:
+
+- `ruff check src tests`
+- `pytest -q`
+- a red-team gate: `toolwall-redteam` fails the build if any attack gets through or benign work is blocked
+
 ## Limitations
 
 - Pattern-based injection detection can be evaded by a determined attacker, through paraphrase
@@ -184,3 +226,7 @@ result = fw.call(session, "refund", {"order_id": "A1", "amount_usd": 20.0})
   catch data that the model has paraphrased or encoded.
 - The demo agent was tested with a scripted client. A live Claude run needs `ANTHROPIC_API_KEY`,
   which wasn't available while building this.
+
+## License
+
+MIT, as declared in `pyproject.toml`.
